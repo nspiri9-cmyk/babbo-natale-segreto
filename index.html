@@ -31,6 +31,13 @@
   .big { font-size:3rem; }
   input.link { width:100%; font-size:.9rem; padding:10px; border:2px solid #e3cdb8; border-radius:10px; margin-top:8px; }
   .hidden { display:none; }
+  .bar { height:14px; background:#eadbc9; border-radius:8px; overflow:hidden; margin:6px 0 14px; }
+  .bar > div { height:100%; width:0; background:var(--green); transition:width .4s; }
+  .verdict { font-weight:700; padding:12px; border-radius:12px; margin-bottom:14px; }
+  .verdict.ok { background:#dff3e6; color:#14532d; } .verdict.wait { background:#fff0c9; color:#7a5a00; } .verdict.ko { background:#fde0e0; color:#8b0000; }
+  .plist { list-style:none; margin:0; padding:0; text-align:left; }
+  .plist li { display:flex; justify-content:space-between; gap:10px; padding:10px 4px; border-bottom:1px solid #ecd9c6; }
+  .plist li span.s { color:#666; font-size:.9rem; white-space:nowrap; }
   .overlay { position:fixed; inset:0; background:rgba(40,5,5,.65); display:flex; align-items:center; justify-content:center; padding:16px; z-index:10; }
   .overlay.hidden { display:none; }
   .modal { background:#fff7ee; border:4px solid #c0392b; border-radius:20px; max-width:380px; width:100%; padding:26px 22px; text-align:center;
@@ -58,10 +65,13 @@
     <button id="gen">Genera link</button>
     <div class="err" id="adminErr"></div>
     <div id="linkBox" class="hidden">
-      <label for="link">Link da condividere:</label>
+      <label for="link">1) Link per i partecipanti (da mandare nel gruppo):</label>
       <input class="link" id="link" readonly>
-      <button class="secondary" id="copy">📋 Copia link</button>
-      <div class="hint">⚠️ Non aprire il link e non cliccare "Sorteggia" se non vuoi scoprire a chi devi fare il regalo… a meno che tu non partecipi: in quel caso fallo come gli altri!</div>
+      <button class="secondary" id="copy">📋 Copia link partecipanti</button>
+      <label for="alink">2) Il tuo link di controllo (solo per te, non condividerlo):</label>
+      <input class="link" id="alink" readonly>
+      <button class="secondary" id="acopy">📋 Copia link di controllo</button>
+      <div class="hint">Dal link di controllo vedi chi ha aperto la pagina e chi ha sorteggiato, ma non chi ha estratto chi. Se partecipi anche tu, usa il link partecipanti come gli altri.</div>
     </div>
   </div>
 
@@ -81,8 +91,20 @@
       <p class="sub" id="hello"></p>
       <p class="sub">Il tuo Babbo Natale Segreto è per…</p>
       <div class="result" id="target"></div>
+      <div class="hint" id="dbWarn" style="text-align:center;color:#b00020"></div>
       <div class="hint" style="text-align:center">🤫 Non dirlo a nessuno! Se riapri questa pagina da questo dispositivo vedrai lo stesso risultato.</div>
     </div>
+  </div>
+
+  <!-- CONTROLLO -->
+  <div id="dash" class="hidden">
+    <div class="big">📋</div>
+    <h1>Controllo sorteggio</h1>
+    <p class="sub" id="dSummary">Caricamento…</p>
+    <div class="bar"><div id="dBar"></div></div>
+    <div id="dVerdict" class="verdict wait"></div>
+    <ul class="plist" id="dList"></ul>
+    <div class="hint" id="dFoot">Si aggiorna da solo ogni 5 secondi. Non mostra mai chi ha estratto chi.</div>
   </div>
 
   <div id="bad" class="hidden">
@@ -126,13 +148,25 @@ function assignments(names, seed){
 }
 
 window.addEventListener('hashchange', () => location.reload());
+// ---------- database (Firebase Realtime Database via REST) ----------
+const DB_URL = 'https://babbo-natale-segreto-ea01f-default-rtdb.europe-west1.firebasedatabase.app';
+async function dbPut(path, obj){
+  if(!DB_URL) return true;
+  try { const r = await fetch(`${DB_URL}/santa/${path}.json`, {method:'PUT', body:JSON.stringify(obj)}); return r.ok; }
+  catch(e){ return false; }
+}
+async function dbGet(path){
+  const r = await fetch(`${DB_URL}/santa/${path}.json`); if(!r.ok) throw new Error('db');
+  return (await r.json()) || {};
+}
 // ---------- modalità ----------
 const hash = location.hash.slice(1);
+const isAdminView = new URLSearchParams(location.search).has('admin');
 if(!hash){ $('admin').classList.remove('hidden'); initAdmin(); }
 else {
   let data=null;
   try { data = JSON.parse(fromB64(hash)); if(!Array.isArray(data.n)||data.n.length<3||typeof data.s!=='number') data=null; } catch(e){ data=null; }
-  if(!data) $('bad').classList.remove('hidden'); else initPlayer(data);
+  if(!data) $('bad').classList.remove('hidden'); else if(isAdminView) initDash(data); else initPlayer(data);
 }
 
 function initAdmin(){
@@ -143,14 +177,16 @@ function initAdmin(){
     if(names.length<3){ $('adminErr').textContent='Servono almeno 3 partecipanti diversi.'; return; }
     $('adminErr').textContent='';
     const seed = crypto.getRandomValues(new Uint32Array(1))[0];
-    const url = location.href.split('#')[0] + '#' + toB64(JSON.stringify({n:names, s:seed}));
-    $('link').value = url; $('linkBox').classList.remove('hidden');
+    const base = location.origin + location.pathname, enc = toB64(JSON.stringify({n:names, s:seed}));
+    $('link').value = base + '#' + enc; $('alink').value = base + '?admin=1#' + enc; $('linkBox').classList.remove('hidden');
   };
-  $('copy').onclick = async () => {
-    try { await navigator.clipboard.writeText($('link').value); }
-    catch(e){ $('link').select(); document.execCommand('copy'); }
-    $('copy').textContent='✅ Copiato!'; setTimeout(()=>$('copy').textContent='📋 Copia link',2000);
+  const copier = (btn, inp, label) => btn.onclick = async () => {
+    try { await navigator.clipboard.writeText(inp.value); }
+    catch(e){ inp.select(); document.execCommand('copy'); }
+    btn.textContent='✅ Copiato!'; setTimeout(()=>btn.textContent=label,2000);
   };
+  copier($('copy'), $('link'), '📋 Copia link partecipanti');
+  copier($('acopy'), $('alink'), '📋 Copia link di controllo');
 }
 
 function initPlayer(data){
@@ -167,8 +203,14 @@ function initPlayer(data){
     $('hello').textContent = 'Ciao ' + name + '!';
     $('target').textContent = '🎁 ' + map[name];
   }
+  const idxOf = name => data.n.indexOf(name);
+  const register = name => dbPut(`${data.s}/draws/${idxOf(name)}`, Date.now()).then(ok => {
+    if(!ok) $('dbWarn').textContent = '⚠️ Non sono riuscito a registrare il sorteggio per l\'organizzatore. Riapri questa pagina quando hai connessione.';
+    else $('dbWarn').textContent = '';
+  });
+  $('who').onchange = () => { if($('who').value) dbPut(`${data.s}/seen/${idxOf($('who').value)}`, Date.now()); };
   const saved = localStorage.getItem(key);
-  if(saved && map[saved]) { show(saved); return; }
+  if(saved && map[saved]) { show(saved); register(saved); return; }
 
   $('draw').onclick = () => {
     const name = $('who').value;
@@ -182,8 +224,38 @@ function initPlayer(data){
       $('confirmBox').classList.add('hidden');
       localStorage.setItem(key, name);
       show(name);
+      register(name);
     };
   };
+}
+
+function initDash(data){
+  $('dash').classList.remove('hidden');
+  const n = data.n.length, map = assignments(data.n, data.s);
+  const vals = Object.values(map);
+  const valid = Object.keys(map).length===n && new Set(vals).size===n && data.n.every(x => map[x] && map[x]!==x);
+  const fmt = t => new Date(t).toLocaleString('it-IT',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'});
+  if(!DB_URL){ $('dSummary').textContent=''; $('dVerdict').className='verdict ko'; $('dVerdict').textContent='Il database non è configurato: la dashboard non può funzionare.'; return; }
+  async function refresh(){
+    let draws, seen;
+    try { [draws, seen] = await Promise.all([dbGet(`${data.s}/draws`), dbGet(`${data.s}/seen`)]); }
+    catch(e){ $('dVerdict').className='verdict ko'; $('dVerdict').textContent='⚠️ Non riesco a leggere il database. Riprovo tra poco…'; return; }
+    const done = data.n.filter((_,i)=>draws[i]).length;
+    $('dSummary').textContent = `${done} su ${n} hanno sorteggiato`;
+    $('dBar').style.width = (done/n*100)+'%';
+    const v = $('dVerdict');
+    if(!valid){ v.className='verdict ko'; v.textContent='❌ Errore: gli abbinamenti non sono validi. Rigenera il link.'; }
+    else if(done===n){ v.className='verdict ok'; v.textContent='✅ Tutto a posto: hanno sorteggiato tutti e gli abbinamenti sono validi (nessuno ha sé stesso, nessun nome doppio).'; }
+    else { v.className='verdict wait'; v.textContent=`⏳ In corso: mancano ${n-done} persone. Gli abbinamenti sono validi.`; }
+    const list = $('dList'); list.innerHTML='';
+    data.n.map((name,i)=>({name,i})).sort((a,b)=>a.name.localeCompare(b.name,'it')).forEach(({name,i})=>{
+      const li=document.createElement('li'), a=document.createElement('b'), st=document.createElement('span');
+      a.textContent=name; st.className='s';
+      st.textContent = draws[i] ? '✅ sorteggiato ' + fmt(draws[i]) : seen[i] ? '🟡 ha aperto, non ha ancora sorteggiato' : '⚪ non è ancora entrato';
+      li.append(a,st); list.append(li);
+    });
+  }
+  refresh(); setInterval(refresh, 5000);
 }
 </script>
 </body>
