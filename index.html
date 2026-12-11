@@ -38,6 +38,12 @@
   .plist { list-style:none; margin:0; padding:0; text-align:left; }
   .plist li { display:flex; justify-content:space-between; gap:10px; padding:10px 4px; border-bottom:1px solid #ecd9c6; }
   .plist li span.s { color:#666; font-size:.9rem; white-space:nowrap; }
+  .pairrow { display:flex; gap:8px; align-items:center; }
+  .pairrow select { flex:1; min-width:0; padding:10px 6px; font-size:.95rem; }
+  button.small { width:auto; margin-top:0; padding:10px 12px; font-size:.95rem; white-space:nowrap; }
+  .xlist { list-style:none; margin:8px 0 0; padding:0; text-align:left; }
+  .xlist li { display:flex; justify-content:space-between; align-items:center; background:#fff; border:1px solid #ecd9c6; border-radius:10px; padding:8px 12px; margin-top:6px; }
+  .xlist button { margin:0; width:auto; padding:4px 10px; font-size:.9rem; background:#fff; color:#b00020; border:1px solid #b00020; }
   .overlay { position:fixed; inset:0; background:rgba(40,5,5,.65); display:flex; align-items:center; justify-content:center; padding:16px; z-index:10; }
   .overlay.hidden { display:none; }
   .modal { background:#fff7ee; border:4px solid #c0392b; border-radius:20px; max-width:380px; width:100%; padding:26px 22px; text-align:center;
@@ -62,6 +68,13 @@
     <label for="names">Nomi dei partecipanti (uno per riga)</label>
     <textarea id="names" placeholder="Marco&#10;Giulia&#10;Luca&#10;Sara"></textarea>
     <div class="hint">Minimo 3 persone. Evita nomi doppi: se due persone hanno lo stesso nome aggiungi l'iniziale del cognome.</div>
+    <label>Coppie che NON possono essere abbinate (facoltativo)</label>
+    <div class="pairrow">
+      <select id="xa"></select><span>↔</span><select id="xb"></select>
+      <button class="secondary small" id="xadd" type="button">+ Aggiungi</button>
+    </div>
+    <ul class="xlist" id="xlist"></ul>
+    <div class="hint">Esempio: marito e moglie. Valgono nei due sensi: nessuno dei due farà il regalo all'altro.</div>
     <button id="gen">Genera link</button>
     <div class="err" id="adminErr"></div>
     <div id="linkBox" class="hidden">
@@ -141,17 +154,69 @@ function fromB64(b64){ b64=b64.replace(/-/g,'+').replace(/_/g,'/'); while(b64.le
   return new TextDecoder().decode(b); }
 function mulberry32(a){ return function(){ a|=0; a=a+0x6D2B79F5|0; let t=Math.imul(a^a>>>15,1|a); t=t+Math.imul(t^t>>>7,61|t)^t; return ((t^t>>>14)>>>0)/4294967296; } }
 
-// Assegnazione deterministica: mescola i nomi con il seed e crea un ciclo
-// (A->B->C->...->A). Nessuno pesca sé stesso e ogni nome esce una sola volta.
-function assignments(names, seed){
+// Assegnazione deterministica: stesso risultato su ogni dispositivo (dipende solo da nomi, seed ed esclusioni).
+// Senza esclusioni: mescola i nomi con il seed e crea un ciclo (A->B->C->...->A).
+function cycleAssign(names, seed){
   const rnd = mulberry32(seed), a = names.slice();
   for(let i=a.length-1;i>0;i--){ const j=Math.floor(rnd()*(i+1)); [a[i],a[j]]=[a[j],a[i]]; }
   const map = {};
   a.forEach((n,i)=>{ map[n]=a[(i+1)%a.length]; });
   return map;
 }
+// Con esclusioni x = [[i,j],...] (indici in names, valide nei due sensi): cerca prima un ciclo unico
+// valido, altrimenti una qualunque permutazione valida. Restituisce null se è impossibile.
+function assignments(names, seed, x){
+  if(!x || !x.length) return cycleAssign(names, seed);
+  const n = names.length, forb = new Set();
+  x.forEach(([a,b])=>{ forb.add(a+','+b); forb.add(b+','+a); });
+  const ok = (i,j) => i!==j && !forb.has(i+','+j);
+  const rnd = mulberry32((seed ^ 0x9e3779b9) >>> 0);
+  const idx = () => { const r=[...Array(n).keys()]; for(let i=n-1;i>0;i--){ const j=Math.floor(rnd()*(i+1)); [r[i],r[j]]=[r[j],r[i]]; } return r; };
+  const LIM = 300000; let steps = 0;
+  // 1) ciclo unico
+  const path=[0], used=new Array(n).fill(false); used[0]=true;
+  const dfs = () => {
+    if(++steps>LIM) return false;
+    if(path.length===n) return ok(path[n-1],0);
+    for(const j of idx()){
+      if(used[j] || !ok(path[path.length-1],j)) continue;
+      used[j]=true; path.push(j);
+      if(dfs()) return true;
+      path.pop(); used[j]=false;
+      if(steps>LIM) return false;
+    }
+    return false;
+  };
+  if(dfs()){
+    const map={}; path.forEach((p,k)=>{ map[names[p]]=names[path[(k+1)%n]]; }); return map;
+  }
+  // 2) permutazione qualunque
+  steps = 0;
+  const tgt=new Array(n), taken=new Array(n).fill(false), order=idx();
+  const go = k => {
+    if(++steps>LIM) return false;
+    if(k===n) return true;
+    const g=order[k];
+    for(const j of idx()){
+      if(taken[j] || !ok(g,j)) continue;
+      taken[j]=true; tgt[g]=j;
+      if(go(k+1)) return true;
+      taken[j]=false;
+      if(steps>LIM) return false;
+    }
+    return false;
+  };
+  if(go(0)){ const map={}; names.forEach((nm,i)=>{ map[nm]=names[tgt[i]]; }); return map; }
+  return null;
+}
+function validAssignment(map, names, x){
+  if(!map) return false;
+  const n=names.length, vals=Object.values(map), bad=new Set();
+  (x||[]).forEach(([a,b])=>{ bad.add(names[a]+'|'+names[b]); bad.add(names[b]+'|'+names[a]); });
+  return Object.keys(map).length===n && new Set(vals).size===n &&
+         names.every(nm => map[nm] && map[nm]!==nm && !bad.has(nm+'|'+map[nm]));
+}
 
-window.addEventListener('hashchange', () => location.reload());
 // ---------- database (Firebase Realtime Database via REST) ----------
 const DB_URL = 'https://babbo-natale-segreto-ea01f-default-rtdb.europe-west1.firebasedatabase.app';
 async function dbPut(path, obj){
@@ -169,20 +234,58 @@ const isAdminView = new URLSearchParams(location.search).has('admin');
 if(!hash){ $('admin').classList.remove('hidden'); initAdmin(); }
 else {
   let data=null;
-  try { data = JSON.parse(fromB64(hash)); if(!Array.isArray(data.n)||data.n.length<3||typeof data.s!=='number') data=null; } catch(e){ data=null; }
+  try { data = JSON.parse(fromB64(hash)); if(!Array.isArray(data.n)||data.n.length<3||typeof data.s!=='number'||(data.x!==undefined&&!Array.isArray(data.x))) data=null; } catch(e){ data=null; }
   if(!data) $('bad').classList.remove('hidden'); else if(isAdminView) initDash(data); else initPlayer(data);
 }
 
+function parseNames(){
+  const raw = $('names').value.split('\n').map(s=>s.trim()).filter(Boolean);
+  const seen = new Set(), names = [];
+  for(const n of raw){ const k=n.toLowerCase(); if(!seen.has(k)){ seen.add(k); names.push(n);} }
+  return names;
+}
 function initAdmin(){
-  $('gen').onclick = () => {
-    const raw = $('names').value.split('\n').map(s=>s.trim()).filter(Boolean);
-    const seen = new Set(), names = [];
-    for(const n of raw){ const k=n.toLowerCase(); if(!seen.has(k)){ seen.add(k); names.push(n);} }
-    if(names.length<3){ $('adminErr').textContent='Servono almeno 3 partecipanti diversi.'; return; }
+  let pairs = [];   // [[nomeA, nomeB], ...]
+  function fillSelect(sel, names){
+    const old = sel.value;
+    sel.innerHTML = '';
+    names.forEach(n => { const o=document.createElement('option'); o.value=o.textContent=n; sel.append(o); });
+    if(names.includes(old)) sel.value = old;
+  }
+  function refreshPairs(){
+    const names = parseNames();
+    pairs = pairs.filter(([a,b]) => names.includes(a) && names.includes(b));
+    fillSelect($('xa'), names); fillSelect($('xb'), names);
+    if(names.length>1 && $('xa').value===$('xb').value) $('xb').selectedIndex = ($('xa').selectedIndex+1) % names.length;
+    const ul = $('xlist'); ul.innerHTML = '';
+    pairs.forEach(([a,b],i) => {
+      const li=document.createElement('li'), t=document.createElement('span'), r=document.createElement('button');
+      t.textContent = a + ' ↔ ' + b; r.textContent = '✕'; r.type='button'; r.title='Rimuovi';
+      r.onclick = () => { pairs.splice(i,1); refreshPairs(); };
+      li.append(t,r); ul.append(li);
+    });
+  }
+  $('names').addEventListener('input', refreshPairs);
+  $('xadd').onclick = () => {
+    const a=$('xa').value, b=$('xb').value;
+    if(!a || !b || a===b){ $('adminErr').textContent='Scegli due persone diverse per la coppia.'; return; }
     $('adminErr').textContent='';
+    if(!pairs.some(([x,y]) => (x===a&&y===b)||(x===b&&y===a))) pairs.push([a,b]);
+    refreshPairs();
+  };
+  $('gen').onclick = () => {
+    const names = parseNames();
+    if(names.length<3){ $('adminErr').textContent='Servono almeno 3 partecipanti diversi.'; return; }
+    const x = pairs.map(([a,b]) => [names.indexOf(a), names.indexOf(b)]);
     const seed = crypto.getRandomValues(new Uint32Array(1))[0];
-    const base = location.origin + location.pathname, enc = toB64(JSON.stringify({n:names, s:seed}));
-    $('link').value = base + '#' + enc; $('alink').value = base + '?admin=1#' + enc; $('linkBox').classList.remove('hidden');
+    if(!assignments(names, seed, x)){
+      $('adminErr').textContent='Con queste esclusioni il sorteggio non è possibile: togline qualcuna o aggiungi partecipanti.'; return;
+    }
+    $('adminErr').textContent='';
+    const data = {n:names, s:seed}; if(x.length) data.x = x;
+    const base = location.origin + location.pathname, enc = toB64(JSON.stringify(data));
+    $('link').value = base + '#' + enc; $('alink').value = base + '?admin=1#' + enc;
+    $('linkBox').classList.remove('hidden');
   };
   const copier = (btn, inp, label) => btn.onclick = async () => {
     try { await navigator.clipboard.writeText(inp.value); }
@@ -196,7 +299,8 @@ function initAdmin(){
 function initPlayer(data){
   $('player').classList.remove('hidden');
   const key = 'santa-' + data.s;
-  const map = assignments(data.n, data.s);
+  const map = assignments(data.n, data.s, data.x);
+  if(!map){ $('player').classList.add('hidden'); $('bad').classList.remove('hidden'); return; }
   const sorted = data.n.slice().sort((a,b)=>a.localeCompare(b,'it'));
   $('who').innerHTML = '<option value="">— seleziona il tuo nome —</option>' +
     sorted.map(n=>`<option></option>`).join('');
@@ -236,9 +340,8 @@ function initPlayer(data){
 
 function initDash(data){
   $('dash').classList.remove('hidden');
-  const n = data.n.length, map = assignments(data.n, data.s);
-  const vals = Object.values(map);
-  const valid = Object.keys(map).length===n && new Set(vals).size===n && data.n.every(x => map[x] && map[x]!==x);
+  const n = data.n.length, map = assignments(data.n, data.s, data.x);
+  const valid = validAssignment(map, data.n, data.x);
   const fmt = t => new Date(t).toLocaleString('it-IT',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'});
   if(!DB_URL){ $('dSummary').textContent=''; $('dVerdict').className='verdict ko'; $('dVerdict').textContent='Il database non è configurato: la dashboard non può funzionare.'; return; }
   async function refresh(){
