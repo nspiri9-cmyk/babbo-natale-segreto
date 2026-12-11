@@ -87,6 +87,10 @@
       <div class="err" id="pickErr"></div>
       <div class="hint">Attenzione: scegli il tuo nome vero! Il risultato è uno solo e non si può cambiare.</div>
     </div>
+    <div id="loading" class="hidden">
+      <img src="loading.webp" alt="" width="220" height="220" style="max-width:70%;height:auto">
+      <p class="sub">Sto estraendo il nome…</p>
+    </div>
     <div id="step2" class="hidden">
       <p class="sub" id="hello"></p>
       <p class="sub">Il tuo Babbo Natale Segreto è per…</p>
@@ -223,8 +227,9 @@ function initPlayer(data){
     $('cYes').onclick = () => {
       $('confirmBox').classList.add('hidden');
       localStorage.setItem(key, name);
-      show(name);
       register(name);
+      $('step1').classList.add('hidden'); $('loading').classList.remove('hidden');
+      setTimeout(() => { $('loading').classList.add('hidden'); show(name); }, 2800);
     };
   };
 }
