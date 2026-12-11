@@ -31,6 +31,17 @@
   .big { font-size:3rem; }
   input.link { width:100%; font-size:.9rem; padding:10px; border:2px solid #e3cdb8; border-radius:10px; margin-top:8px; }
   .hidden { display:none; }
+  .overlay { position:fixed; inset:0; background:rgba(40,5,5,.65); display:flex; align-items:center; justify-content:center; padding:16px; z-index:10; }
+  .overlay.hidden { display:none; }
+  .modal { background:#fff7ee; border:4px solid #c0392b; border-radius:20px; max-width:380px; width:100%; padding:26px 22px; text-align:center;
+           box-shadow:0 16px 50px rgba(0,0,0,.5); animation:pop .18s ease-out; }
+  @keyframes pop { from { transform:scale(.85); opacity:0 } to { transform:scale(1); opacity:1 } }
+  .modal .em { font-size:2.8rem; }
+  .modal h2 { margin:6px 0 8px; color:#7b1d14; font-size:1.35rem; }
+  .modal p { margin:0 0 6px; color:#444; }
+  .modal .name { font-size:1.6rem; font-weight:800; color:#1e6b45; margin:8px 0; word-break:break-word; }
+  .modal .row { display:flex; gap:10px; margin-top:16px; }
+  .modal .row button { margin-top:0; }
 </style>
 </head>
 <body>
@@ -63,6 +74,7 @@
       <label for="who">Chi sei?</label>
       <select id="who"></select>
       <button id="draw">🎁 Sorteggia!</button>
+      <div class="err" id="pickErr"></div>
       <div class="hint">Attenzione: scegli il tuo nome vero! Il risultato è uno solo e non si può cambiare.</div>
     </div>
     <div id="step2" class="hidden">
@@ -77,6 +89,19 @@
     <div class="big">😕</div>
     <h1>Link non valido</h1>
     <p class="sub">Chiedi di nuovo il link a chi ha organizzato il sorteggio.</p>
+  </div>
+</div>
+
+<div class="overlay hidden" id="confirmBox">
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="cTitle">
+    <div class="em">🎄🎅🎄</div>
+    <h2 id="cTitle">Sei davvero tu?</h2>
+    <div class="name" id="cName"></div>
+    <p>Dopo il sorteggio il risultato <b>non si potrà cambiare</b>.</p>
+    <div class="row">
+      <button class="secondary" id="cNo">Annulla</button>
+      <button id="cYes">OK</button>
+    </div>
   </div>
 </div>
 
@@ -147,10 +172,17 @@ function initPlayer(data){
 
   $('draw').onclick = () => {
     const name = $('who').value;
-    if(!name){ alert('Seleziona prima il tuo nome.'); return; }
-    if(!confirm('Confermi di essere ' + name + '?\nIl risultato non potrà essere cambiato.')) return;
-    localStorage.setItem(key, name);
-    show(name);
+    if(!name){ $('pickErr').textContent='Seleziona prima il tuo nome 👆'; return; }
+    $('pickErr').textContent='';
+    $('cName').textContent = name;
+    $('confirmBox').classList.remove('hidden');
+    $('cYes').focus();
+    $('cNo').onclick = () => $('confirmBox').classList.add('hidden');
+    $('cYes').onclick = () => {
+      $('confirmBox').classList.add('hidden');
+      localStorage.setItem(key, name);
+      show(name);
+    };
   };
 }
 </script>
